@@ -1,52 +1,117 @@
-"""Funniest One-Line Alarm Clock Review — make.fun entry.
+#!/usr/bin/env python3
+"""Emit the one-line alarm clock review for the make.fun bounty.
 
-Writes one line of at most 140 characters, a one-line review of the
-entrant's own alarm clock, to $MAKEFUN_OUTPUT_DIR/entry.txt
-(falling back to /output/entry.txt).
+The program keeps the review in a single constant, checks that it obeys
+the contest constraints, and writes it atomically to entry.txt inside
+the directory named by MAKEFUN_OUTPUT_DIR (falling back to /output).
 """
 
 import os
+import sys
+import tempfile
 from pathlib import Path
 
-ENTRY = (
+REVIEW = (
     "Five stars. It shrieks at 6:30, I slap snooze at 6:30:04. "
     "Four seconds is our whole conversation, daily, for six years."
 )
 
-MAX_CHARS = 140
+MIN_LENGTH = 1
+MAX_LENGTH = 140
 
 
-def validate(text: str) -> None:
-    """Enforce the competition contract: one printable-ASCII line,
-    clean spacing, at most MAX_CHARS characters."""
-    if not text or not text.strip():
-        raise ValueError("entry is empty")
-    if not text.isascii() or not text.isprintable():
-        raise ValueError("entry must be printable ASCII")
+def first_bad_character(text):
+    """Describe the first character that is not printable ASCII, if any.
+
+    Printable ASCII here means codes 32 through 126 inclusive, which
+    automatically excludes newline, carriage return, tab, every other
+    control character, DEL, and anything outside the ASCII range.
+    """
+    for char in text:
+        code = ord(char)
+        if 32 <= code <= 126:
+            continue
+        if code < 32 or code == 127:
+            return f"control character U+{code:04X} not allowed"
+        return f"non printable-ASCII character {char!r} not allowed"
+    return None
+
+
+def validate(text):
+    """Return a list of problems found in the candidate line.
+
+    The checks mirror the bounty rules one by one: the line must exist,
+    fit the length window, stay on a single line, use printable ASCII
+    only, and keep its spacing clean with no doubled or edge spaces.
+    """
+    problems = []
+
+    if not text:
+        problems.append("entry must not be empty")
+        return problems
+
+    if not MIN_LENGTH <= len(text) <= MAX_LENGTH:
+        problems.append(
+            f"entry length {len(text)} outside {MIN_LENGTH}-{MAX_LENGTH}"
+        )
+
     if "\n" in text or "\r" in text:
-        raise ValueError("entry must be a single line")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
-        raise ValueError("entry contains control characters")
-    if not 1 <= len(text) <= MAX_CHARS:
-        raise ValueError(f"entry must be 1-{MAX_CHARS} characters")
-    if "  " in text or text != text.strip():
-        raise ValueError("entry must have clean single spacing")
+        problems.append("entry must be a single line")
+
+    bad_character = first_bad_character(text)
+    if bad_character is not None:
+        problems.append(bad_character)
+
+    if text != text.strip():
+        problems.append("entry must not start or end with a space")
+
+    if "  " in text:
+        problems.append("entry must not contain double spaces")
+
+    return problems
 
 
-def write_atomically(path: Path, content: str) -> None:
-    """Write via a sibling temp file then rename, so a reader never
-    observes a partially written entry."""
-    tmp_path = path.with_name(path.name + ".tmp")
-    tmp_path.write_text(content, encoding="utf-8", newline="\n")
-    tmp_path.replace(path)
+def output_directory():
+    """Resolve where entry.txt belongs."""
+    configured = os.environ.get("MAKEFUN_OUTPUT_DIR", "").strip()
+    return Path(configured) if configured else Path("/output")
 
 
-def main() -> None:
-    validate(ENTRY)
-    out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
-    out_dir.mkdir(parents=True, exist_ok=True)
-    write_atomically(out_dir / "entry.txt", ENTRY + "\n")
+def write_atomically(directory, text):
+    """Write text plus a trailing newline via a temp file and rename."""
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / "entry.txt"
+
+    handle, temp_name = tempfile.mkstemp(
+        dir=str(directory), prefix=".entry-", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="ascii", newline="\n") as stream:
+            stream.write(text)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, target)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def main():
+    problems = validate(REVIEW)
+    if problems:
+        for problem in problems:
+            print(f"invalid entry: {problem}", file=sys.stderr)
+        return 1
+
+    destination = write_atomically(output_directory(), REVIEW)
+    print(f"wrote {len(REVIEW)} characters to {destination}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
