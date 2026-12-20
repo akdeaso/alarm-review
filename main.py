@@ -91,6 +91,7 @@ def write_atomically(directory, text):
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
+        os.chmod(temp_name, 0o644)
         os.replace(temp_name, target)
     except BaseException:
         try:
